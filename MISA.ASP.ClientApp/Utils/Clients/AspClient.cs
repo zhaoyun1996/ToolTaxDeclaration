@@ -262,6 +262,8 @@ namespace MISA.ASP.ClientApp.Utils.Clients
                 {
                     LogUtil.LogTrace($"ASPClient.UploadDvcDecFileToServer.CallServer START profileId={profileID} customerId={customerID}");
                     var fileStreamContent = new StreamContent(File.OpenRead(tempZipPath));
+                    // Khai bao ro kieu noi dung cua part file
+                    fileStreamContent.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
                     multipartFormContent.Add(fileStreamContent, name: "file", fileName: Path.GetFileName(tempZipPath));
                     // Gọi API mới dành cho việc upload folder zip
                     var message = await _client.PostAsync(
