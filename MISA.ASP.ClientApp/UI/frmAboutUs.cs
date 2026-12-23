@@ -67,6 +67,7 @@ namespace MISA.ASP.ClientApp.UI
                                         Application.OpenForms[i].Close();
                                 }
 
+                                Program.CurrentActionType = actionInfor.ActionType;
                                 switch (actionInfor.ActionType)
                                 {
                                     case Models.Enums.ActionType.SyncTaxDecRegistered:

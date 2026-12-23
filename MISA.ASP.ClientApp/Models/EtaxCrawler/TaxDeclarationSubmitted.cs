@@ -44,5 +44,7 @@ namespace MISA.ASP.ClientApp.Models.EtaxCrawler
                 return !String.IsNullOrEmpty(TransactionID) ? TransactionID : HideTransactionID;
             }
         }
+
+        public string DocumentPath { get; set; }
     }
 }

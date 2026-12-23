@@ -18,6 +18,8 @@ using MISA.ASP.ClientApp.Models.Enums;
 using MISA.ASP.ClientApp.Models.Exceptions;
 using MISA.ASP.ClientApp.Utils.FileHandler;
 using System.Linq;
+using System.Diagnostics;
+using MISA.ASP.ClientApp.Models.ActionOutput.SynTaxDec;
 
 namespace MISA.ASP.ClientApp.UI.TaxDeclaration
 {
@@ -55,37 +57,45 @@ namespace MISA.ASP.ClientApp.UI.TaxDeclaration
             Program.InProcessing = false;
         }
 
+        /// <summary>
+        /// Xử lý lệnh Tra cứu tờ khai đã nộp
+        /// </summary>
         public async Task SyncTaxDecSubmitted(string actionID, string data)
         {
+            var syncWatch = Stopwatch.StartNew();
+            SyncTaxDecSubmittedInput syncInput = null;
+            var isFromDvc = false;
+            string sourceName = "ETax";
             try
             {
-                var output = new SyncTaxDecSubmittedOutput() { ActionID = actionID };
-                var syncInput = JsonConvert.DeserializeObject<SyncTaxDecSubmittedInput>(data);
                 UpdateProgress(10);
+                var syncOutput = new SyncTaxDecSubmittedOutput() { ActionID = actionID };
+                syncInput = JsonConvert.DeserializeObject<SyncTaxDecSubmittedInput>(data);
+                isFromDvc = syncInput.IsFromDvc();
+                if (isFromDvc)
+                {
+                    sourceName = "Dvc";
+                }
+                LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted START profileId={syncInput.ProfileID} detailCount={syncInput.Details?.Count ?? 0} from={syncInput.FromDate} to={syncInput.ToDate}");
                 if (syncInput != null && syncInput.Details != null && syncInput.Details.Count > 0)
                 {
-
                     var isLocalMode = bool.Parse(ConfigurationManager.AppSettings["IsLocalMode"]);
                     foreach (var detail in syncInput.Details)
                     {
                         var iOutputDetail = new SyncTaxDecSubmittedOutputDetail() { CustomerID = detail.CustomerID };
                         try
                         {
-                            if (!isLocalMode)
+                            // Nếu tra cứu trên Dịch vụ công
+                            LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted CUSTOMER_START customerId={detail.CustomerID} accountType={detail.AccountType}");
+                            if (isFromDvc)
                             {
-                                var crawler = new ETaxCrawler(syncInput.ProfileID, detail.CustomerID, detail.TaxCode, detail.Username, detail.Password, CancellationToken.None);
-                                var taxDecSubmitted = await crawler.GetTaxDecSubmitted(detail.AccountType, syncInput.FromDate, syncInput.ToDate);
-                                iOutputDetail.TaxDeclarationSubmitteds = taxDecSubmitted;
+                                iOutputDetail.TaxDeclarationSubmitteds = await GetDvcDecSubmitted(syncInput, detail, isLocalMode);
                             }
-                            else
-                            {
-                                using (var r = new StreamReader($"{Path.Combine(AppDomain.CurrentDomain.BaseDirectory, AppDomain.CurrentDomain.RelativeSearchPath ?? "")}"))
-                                {
-                                    string json = r.ReadToEnd();
-                                    List<TaxDeclarationSubmitted> items = JsonConvert.DeserializeObject<List<TaxDeclarationSubmitted>>(json);
-                                    iOutputDetail.TaxDeclarationSubmitteds = items;
-                                }
-                            }
+                            //else
+                            //{
+                            //    iOutputDetail.TaxDeclarationSubmitteds = await GetTaxDecSubmitted(syncInput, detail, isLocalMode);
+                            //}
+                            LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted CUSTOMER_RESULT customerId={detail.CustomerID} declarationCount={iOutputDetail.TaxDeclarationSubmitteds?.Count ?? 0} errorType ={ iOutputDetail.CrawlErrorType}");
                         }
                         catch (InvalidCaptchaException ex)
                         {
@@ -114,32 +124,171 @@ namespace MISA.ASP.ClientApp.UI.TaxDeclaration
                         }
                         finally
                         {
-                            AppendProgress(70 / syncInput.Details.Count);
-                            output.Details.Add(iOutputDetail);
+                            syncOutput.Details.Add(iOutputDetail);
+                            LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted CUSTOMER_END customerId={detail.CustomerID} elapsedMs={syncWatch.ElapsedMilliseconds}");
+                            AppendProgress(50 / syncInput.Details.Count);
                         }
                     }
                 }
 
-                if(output.Details.Count > 0)
+                if (syncOutput.Details != null && syncOutput.Details.Count > 0)
                 {
                     _aspClient.SetAuthentication(syncInput.AccessToken);
-                    await _aspClient.InsertTaxDecSubmitted(syncInput.ProfileID, output);
+                    // trả kết quả về đúng controller theo nguồn tra cứu (Thuế điện tử / Dịch vụ công)
+                    LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted CALLBACK_START profileId={syncInput.ProfileID} detailCount={syncOutput.Details.Count}");
+                    if (isFromDvc)
+                    {
+                        var dvcOutput = new SyncDvcDecSubmittedOutput() { ActionID = actionID };
+                        foreach (var detail in syncOutput.Details)
+                        {
+                            dvcOutput.Details.Add(new SyncDvcDecSubmittedOutputDetail()
+                            {
+                                CustomerID = detail.CustomerID,
+                                CrawlErrorType = detail.CrawlErrorType,
+                                DvcDeclarationSubmitteds = detail.TaxDeclarationSubmitteds
+                            });
+                        }
+                        LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted TRANFERDATA_END profileId={syncInput.ProfileID} detailDvcCount={dvcOutput.Details.Count}");
+                        await _aspClient.InsertDvcDecSubmitted(syncInput.ProfileID, dvcOutput);
+                    }
+                    //else
+                    //{
+                    //    await _aspClient.InsertTaxDecSubmitted(syncInput.ProfileID, syncOutput);
+                    //}
+                    LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted CALLBACK_END profileId={syncInput.ProfileID} elapsedMs={syncWatch.ElapsedMilliseconds}");
                     UpdateProgress(80);
-                    await UploadFileToServer(syncInput.ProfileID, output.Details);
+                    LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted UPLOAD_START profileId={syncInput.ProfileID}");
+                    await UploadFileToServer(syncInput.ProfileID, syncOutput.Details, isFromDvc);
+                    LogUtil.LogTrace($"{sourceName}.SyncTaxDecSubmitted UPLOAD_END profileId={syncInput.ProfileID} elapsedMs={syncWatch.ElapsedMilliseconds}");
                 }
-                
+
                 UpdateProgress(100);
+                LogUtil.LogTrace($"Dvc.SyncTaxDecSubmitted END detailCount={syncOutput.Details.Count} elapsedMs={syncWatch.ElapsedMilliseconds}");
                 ShowSuccessForm();
             }
             catch (Exception ex)
             {
-                LogUtil.LogError(ex);
+                LogUtil.LogError(ex, $"Dvc.SyncTaxDecSubmitted FAILED elapsedMs={syncWatch.ElapsedMilliseconds}");
                 ShowErrorForm();
             }
             finally
             {
                 Program.InProcessing = false;
             }
+        }
+
+        /// <summary>
+        /// Hàm dùng để lấy danh sách tờ khai đang nộp trên Dịch vụ công
+        /// </summary>
+        /// <param name="syncInput"></param>
+        /// <param name="detail"></param>
+        /// <param name="isLocalMode"></param>
+        /// <returns></returns>
+        /// CreatedBy: vvkiet - 27.09.2026
+        private async Task<List<TaxDeclarationSubmitted>> GetDvcDecSubmitted(SyncTaxDecSubmittedInput syncInput, SyncTaxDecSubmittedInputDetail detail, bool isLocalMode)
+        {
+            var taxDecSubmitteds = new List<TaxDeclarationSubmitted>();
+            LogUtil.LogTrace($"Dvc.GetDvcDecSubmitted START profileId={syncInput.ProfileID} customerId={detail.CustomerID} accountType={detail.AccountType} from={syncInput.FromDate} to={syncInput.ToDate}");
+            if (isLocalMode)
+            {
+                using (StreamReader r = new StreamReader($"{FileUtil.BASE_PATH}/Assets/Data/DvcTest.json"))
+                {
+                    string json = r.ReadToEnd();
+                    List<TaxDeclarationSubmitted> items = JsonConvert.DeserializeObject<List<TaxDeclarationSubmitted>>(json);
+                    //var itemFilterTax = items.Where(_ =>
+                    //{
+                    //    var submitDate = DateTime.ParseExact(_.SubmitDate.Split(' ')[0], "dd/MM/yyyy", CultureInfo.InvariantCulture);
+                    //    var fromDate = DateTime.ParseExact(syncInput.FromDate, "dd/MM/yyyy", CultureInfo.InvariantCulture);
+                    //    var toDate = DateTime.ParseExact(syncInput.ToDate, "dd/MM/yyyy", CultureInfo.InvariantCulture);
+                    //    return _.TaxCode == detail.TaxCode && submitDate <= toDate && submitDate >= fromDate;
+                    //}).ToList();
+                    //taxDecSubmitteds = itemFilterTax;
+                    taxDecSubmitteds = items;
+                }
+            }
+            else
+            {
+                LogUtil.LogTrace($"Dvc.GetDvcDecSubmitted START profileId={syncInput.ProfileID} customerId={detail.CustomerID}");
+                var dvcCrawler = new PublicServiceCrawler(syncInput.ProfileID, detail.CustomerID, detail.TaxCode, detail.Username, detail.Password, detail.AccountType, CancellationToken.None);
+                taxDecSubmitteds = await dvcCrawler.GetTaxDecSubmitted(syncInput.FromDate, syncInput.ToDate);
+                LogUtil.LogTrace($"Dvc.GetDvcDecSubmitted END profileId={syncInput.ProfileID} customerId={detail.CustomerID} declarationCount={taxDecSubmitteds?.Count ?? 0}");
+            }
+
+            // Gán DocumentPath = danh sách tên file đính kèm trong Documents (phân cách dấu phẩy)
+            // — web dùng để tải nhiều file đính kèm. Áp cho cả luồng crawl thật và fake.
+            AssignDocumentPath(syncInput.ProfileID, detail.CustomerID, taxDecSubmitteds);
+            LogUtil.LogTrace($"Dvc.GetDvcDecSubmitted END profileId={syncInput.ProfileID} customerId={detail.CustomerID} declarationCount={taxDecSubmitteds.Count} notificationCount={taxDecSubmitteds.Sum(x => x.Notifications?.Count ?? 0)}");
+            return taxDecSubmitteds;
+        }
+
+        /// <summary>
+        /// Gán DocumentPath cho từng tờ khai = join tên các file trong folder Documents
+        /// </summary>
+        /// CreatedBy: vvkiet - 27.09.2026
+        private void AssignDocumentPath(int profileID, int customerID, List<TaxDeclarationSubmitted> declarations)
+        {
+            if (declarations == null) return;
+
+            foreach (var declaration in declarations)
+            {
+                if (declaration == null || string.IsNullOrWhiteSpace(declaration.TransactionID)) continue;
+
+                var docFolder = Path.Combine(FileUtil.BASE_PATH, "OutputFiles", profileID.ToString(), customerID.ToString(), declaration.TransactionID, "Documents");
+                declaration.DocumentPath = Directory.Exists(docFolder)
+                    ? string.Join(",", Directory.GetFiles(docFolder, "*", SearchOption.AllDirectories).Select(Path.GetFileName))
+                    : string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Upload file tờ khai/thông báo thuế lên server ASP để lưu trữ
+        /// </summary>
+        /// CreatedBy: ???
+        /// ModifiedBy: vvkiet - 27.09.2026
+        private async Task UploadFileToServer(int profileID, List<SyncTaxDecSubmittedOutputDetail> details, bool isFromDvc)
+        {
+            LogUtil.LogTrace($"UploadFileToServer START profileId={profileID}, isFromDvc={isFromDvc}");
+            if (isFromDvc)
+            {
+                await UploadFileDvcToServer(profileID, details);
+            }
+            //else
+            //{
+            //    await UploadFileETaxToServer(profileID, details);
+            //}
+            LogUtil.LogTrace($"UploadFileToServer END profileId={profileID}, isFromDvc={isFromDvc}");
+        }
+
+        /// <summary>
+        /// Upload file tờ khai/thông báo thuế lên server ASP để lưu trữ từ Dịch vụ công
+        /// </summary>
+        /// <param name="profileID"></param>
+        /// <param name="details"></param>
+        /// <returns></returns>
+        /// CreatedBy: vvkiet - 27.09.2026
+        private async Task UploadFileDvcToServer(int profileID, List<SyncTaxDecSubmittedOutputDetail> details)
+        {
+            LogUtil.LogTrace($"UploadFileDvcToServer START profileId={profileID}, countDetails={details?.Count ?? 0}");
+            if (details == null || details.Count == 0) return;
+
+            foreach (var iOutput in details)
+            {
+                if (iOutput.TaxDeclarationSubmitteds == null) continue;
+
+                var basePath = $"{FileUtil.BASE_PATH}/OutputFiles/{profileID}/{iOutput.CustomerID}";
+                if (!Directory.Exists(basePath)) continue;
+
+                foreach (var iTaxDec in iOutput.TaxDeclarationSubmitteds)
+                {
+                    await _aspClient.UploadDvcDecFileToServer(
+                            profileID,
+                            FileTypeEnum.TaxDeclaration,
+                            basePath,
+                            iOutput.CustomerID,
+                            iTaxDec.TransactionID);
+                }
+            }
+            LogUtil.LogTrace($"UploadFileDvcToServer END profileId={profileID}, countDetails={details?.Count ?? 0}");
         }
 
         private async Task UploadFileToServer(int profileID, List<SyncTaxDecSubmittedOutputDetail> details)

@@ -1,4 +1,5 @@
 ﻿using Microsoft.Win32;
+using MISA.ASP.ClientApp.Models.Enums;
 using MISA.ASP.ClientApp.UI;
 using MISA.ASP.ClientApp.Utils.Logging;
 using MISA.ASP.ClientApp.Utils.UriHandler;
@@ -15,6 +16,7 @@ namespace MISA.ASP.ClientApp
     {
         internal static frmAboutUs MainForm { get; private set; }
         internal static bool InProcessing{ get; set; }
+        internal static ActionType CurrentActionType = ActionType.None;
 
         /// <summary>
         /// The main entry point for the application.
@@ -29,8 +31,8 @@ namespace MISA.ASP.ClientApp
             {
                 var applicationPath = @"F:\Project\ToolTaxDeclaration\MISA.ASP.ClientApp\bin\Debug\MISA.ASP.ClientApp.exe";
                 var KeyTest = Registry.CurrentUser.OpenSubKey("Software", true).OpenSubKey("Classes", true);
-                RegistryKey key = KeyTest.CreateSubKey("MisaASPLauncherDev");
-                key.SetValue("URL Protocol", "MisaASPLauncherDev");
+                RegistryKey key = KeyTest.CreateSubKey("MisaASPLauncher");
+                key.SetValue("URL Protocol", "MisaASPLauncher");
                 key.CreateSubKey(@"shell\open\command").SetValue("", "\"" + applicationPath + "\" \"%1\"");
             }
 

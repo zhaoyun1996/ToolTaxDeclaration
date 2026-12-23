@@ -5,11 +5,12 @@ using System.Text;
 
 namespace MISA.ASP.ClientApp.Models.ActionInput.SynTaxDec
 {
-    internal class SyncTaxDecSubmittedInput : BaseASPInput
+    internal class SyncTaxDecSubmittedInput : BaseASPInput, ISyncFromType
     {
         public string FromDate { get; set; }
         public string ToDate { get; set; }
         public List<SyncTaxDecSubmittedInputDetail> Details { get; set; }
+        public EnumSyncFromType SyncFromType { get; set; }
     }
 
     public class SyncTaxDecSubmittedInputDetail
